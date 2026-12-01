@@ -417,8 +417,23 @@
     let shareGeneration = 0;
 
     function safeJSON(raw, fallback) { try { return raw ? JSON.parse(raw) : fallback; } catch { return fallback; } }
-    function getRecords() { try { return safeJSON(localStorage.getItem(RECORD_KEY), {}); } catch { return {}; } }
-    function setRecords(records) { try { localStorage.setItem(RECORD_KEY, JSON.stringify(records)); return true; } catch { return false; } }
+    function getRecords(forWrite = false) {
+      try {
+        const raw = localStorage.getItem(RECORD_KEY);
+        if (raw === null) return {};
+        const records = JSON.parse(raw);
+        if (records && typeof records === 'object' && !Array.isArray(records)) return records;
+      } catch {}
+      // A read failure or unknown record is not proof that the save is empty.
+      return forWrite ? null : {};
+    }
+    function setRecords(records) {
+      try {
+        const raw = JSON.stringify(records);
+        localStorage.setItem(RECORD_KEY, raw);
+        return localStorage.getItem(RECORD_KEY) === raw;
+      } catch { return false; }
+    }
     function getName() { return currentName; }
     function setName(name) { currentName = name; try { localStorage.setItem(NAME_KEY, name); return true; } catch { return false; } }
     function showToast(message) { clearTimeout(toastTimer); el.toast.textContent = message; el.toast.classList.add('show'); toastTimer = setTimeout(() => el.toast.classList.remove('show'), 1000); }
@@ -615,19 +630,23 @@
       loadResultRanking();
     }
     function saveBest(result) {
-      const records = getRecords();
+      const records = getRecords(true);
+      if (!records || !Number.isFinite(result.finalSeconds) || result.finalSeconds < 0) return false;
       const old = records[result.modeKey];
-      const should = !old || typeof old.finalSeconds !== 'number' || result.finalSeconds < old.finalSeconds;
-      if (!should) return false;
-      records[result.modeKey] = { finalSeconds: result.finalSeconds, rawSeconds: result.elapsedSeconds, mistakes: result.mistakes, hints: result.hints, mistakePenalty: result.mistakePenalty, hintPenalty: result.hintPenalty, scoreInt: result.scoreInt, retired: false, updatedAt: new Date().toISOString() };
+      if (Object.hasOwn(records, result.modeKey)) {
+        if (!old || typeof old !== 'object' || Array.isArray(old)) return false;
+        if (Number.isFinite(old.finalSeconds)) {
+          if (result.finalSeconds >= old.finalSeconds) return false;
+        } else if (old.retired !== true || Object.hasOwn(old, 'finalSeconds')) return false;
+      }
+      records[result.modeKey] = { ...old, finalSeconds: result.finalSeconds, rawSeconds: result.elapsedSeconds, mistakes: result.mistakes, hints: result.hints, mistakePenalty: result.mistakePenalty, hintPenalty: result.hintPenalty, scoreInt: result.scoreInt, retired: false, updatedAt: new Date().toISOString() };
       return setRecords(records);
     }
     function saveRetire(modeKey) {
-      const records = getRecords();
-      if (!records[modeKey] || typeof records[modeKey].finalSeconds !== 'number') {
-        records[modeKey] = { retired: true, updatedAt: new Date().toISOString() };
-        setRecords(records);
-      }
+      const records = getRecords(true);
+      if (!records || Object.hasOwn(records, modeKey)) return;
+      records[modeKey] = { retired: true, updatedAt: new Date().toISOString() };
+      setRecords(records);
     }
 
     function renderResult() {
