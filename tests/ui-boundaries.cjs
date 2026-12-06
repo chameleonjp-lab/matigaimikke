@@ -116,18 +116,40 @@ async function main() {
   });
   await test('language repaint changes labels but not the run, timer, result or entered name', () => {
     const labels = [{ dataset: { i18n: 'share' } }, { dataset: { i18n: 'ranking' } }];
-    const elements = { languageSelect: {}, soundToggle: { setAttribute() {} }, volumeInput: {} };
+    const actions = [];
+    const elements = {
+      languageSelect: {}, soundToggle: { setAttribute() {} }, volumeInput: {},
+      resultShareSave: { removeAttribute(key) { assert.equal(key, 'href'); actions.push('unlink stale PNG'); } },
+      resultShareFallback: { classList: { remove(token) { assert.equal(token, 'open'); actions.push('close fallback'); } } }
+    };
     const input = { value: 'Unsaved name', placeholder: '' };
     const doc = { documentElement: {}, querySelectorAll: () => labels, querySelector: () => ({}) };
     const state = { modeKey: 'hard', startedAt: 999, sample: ['a'], found: new Set([1]) };
     const result = { scoreInt: 123 };
     const nameError = { textContent: 'このブラウザに保存できませんでした。' };
-    const s = context(['applyLanguage', 'renderSettings'], { document: doc, language: 'de', soundSettings: { enabled: false, volume: 0 }, el: { playerNameInput: input, modeLabel: {}, nameError }, state, lastResult: result, $: id => elements[id], modeLabel: () => 'Schwer', renderScores() {}, renderResult() {}, renderRankingList() {}, fetch() { throw Error('must not submit or fetch'); } });
+    let resultVisible = true;
+    const s = context(['applyLanguage', 'renderSettings', 'resetResultImage'], {
+      document: doc, language: 'de', soundSettings: { enabled: false, volume: 0 },
+      el: { playerNameInput: input, modeLabel: {}, nameError, screens: { result: { classList: { contains(token) { assert.equal(token, 'active'); return resultVisible; } } } } },
+      state, lastResult: result, resultImageGeneration: 7, resultImage: { url: 'blob:old-ja' },
+      URL: { revokeObjectURL(url) { assert.equal(url, 'blob:old-ja'); actions.push('revoke stale PNG'); } },
+      $: id => elements[id], modeLabel: () => 'Schwer', renderScores() {},
+      renderResult() { actions.push('repaint result'); },
+      renderRankingList() { actions.push('repaint ranking'); },
+      prepareResultImage() { actions.push('prepare current PNG'); },
+      fetch() { throw Error('must not submit or fetch'); }
+    });
     s.applyLanguage(); assert.equal(doc.documentElement.lang, 'de'); assert.equal(labels[0].textContent, 'Auf X teilen');
     assert.equal(labels[1].textContent, 'Rangliste'); assert.equal(input.value, 'Unsaved name');
     assert.equal(state.startedAt, 999); assert.equal(state.sample[0], 'a'); assert.equal(s.lastResult, result);
     assert.equal(elements.soundToggle.textContent, 'Aus'); assert.equal(elements.volumeInput.value, '0');
     assert.equal(nameError.textContent, s.MMText.text('de', 'storageFailed'));
+    assert.equal(s.resultImageGeneration, 8); assert.equal(s.resultImage, null);
+    assert.deepEqual(actions, ['revoke stale PNG', 'unlink stale PNG', 'close fallback', 'repaint result', 'repaint ranking', 'prepare current PNG']);
+    actions.length = 0;
+    resultVisible = false;
+    s.applyLanguage();
+    assert.deepEqual(actions, ['unlink stale PNG', 'close fallback', 'repaint result', 'repaint ranking']);
   });
   console.log('PASS total: ' + count);
   if (failures.length) throw new AggregateError(failures, failures.length + ' failed boundary checks');
