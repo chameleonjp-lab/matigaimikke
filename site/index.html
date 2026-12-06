@@ -319,6 +319,15 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite">コピーしました</div>
 
+  <div id="resultShareFallback" class="modal" role="dialog" aria-modal="true" aria-labelledby="resultShareStatus">
+    <div class="modal-card">
+      <h2 data-i18n="share">Xでシェア</h2>
+      <p id="resultShareStatus" role="status"></p>
+      <a id="resultShareSave" class="link-button" hidden></a>
+      <a id="resultShareCompose" class="link-button" target="_blank" rel="noopener noreferrer"></a>
+      <button class="primary" type="button" onclick="MM.closeResultShare()" data-i18n="close">閉じる</button>
+    </div>
+  </div>
   <div id="shareFallback" class="modal share-fallback" role="dialog" aria-modal="true" aria-labelledby="shareFallbackTitle">
     <div class="modal-card">
       <h2 id="shareFallbackTitle" data-i18n="shareBlocked">Xを開けませんでした。共有文をコピーできます。</h2>
@@ -441,7 +450,7 @@
     function fmtTimer(seconds) { const m = Math.floor(seconds / 60); const s = (seconds % 60).toFixed(1).padStart(4, '0'); return `${String(m).padStart(2, '0')}:${s}`; }
     function nowElapsed() { return state && state.startedAt ? Math.max(0, (performance.now() - state.startedAt) / 1000) : 0; }
     function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
-    function showScreen(name) { Object.values(el.screens).forEach(s => s.classList.remove('active')); el.screens[name].classList.add('active'); window.scrollTo({ top: 0, behavior: 'auto' }); }
+    function showScreen(name) { if (name !== 'result') resetResultImage(); Object.values(el.screens).forEach(s => s.classList.remove('active')); el.screens[name].classList.add('active'); window.scrollTo({ top: 0, behavior: 'auto' }); }
 
     function normalizeName(name) { return MMCommon.normalizeName(name); }
     function saveNameFromHome() {
@@ -624,8 +633,10 @@
       finalizeResult();
     }
     function finalizeResult() {
+      resetResultImage();
       try { renderHome(); renderResult(); } catch (e) { console.error(e); fallbackResult(e); }
       showScreen('result');
+      prepareResultImage();
       if (lastResult && lastResult.status === 'clear') submitRanking();
       loadResultRanking();
     }
@@ -794,9 +805,136 @@
       $('shareFallback').classList.add('open'); $('shareFallbackText').focus();
     }
     function shareGame() { openX(buildGameShare()); }
-    function shareResult() { if (lastResult) openX(buildResultShare()); }
+    const resultShareLabels = {
+      ja:['画像を保存','Xの投稿画面を開く','保存した画像をXの投稿に添付してください。','画像を準備中です。','画像を作成できませんでした。'],
+      en:['Save image','Open X composer','Attach the saved image to your X post.','Preparing image…','Could not create the image.'],
+      es:['Guardar imagen','Abrir publicación en X','Adjunta la imagen guardada a tu publicación.','Preparando imagen…','No se pudo crear la imagen.'],
+      'pt-BR':['Salvar imagem','Abrir publicação no X','Anexe a imagem salva à sua publicação.','Preparando imagem…','Não foi possível criar a imagem.'],
+      'zh-Hans':['保存图片','打开 X 发布页面','请在 X 发布时附上已保存的图片。','正在准备图片…','无法创建图片。'],
+      fr:['Enregistrer l’image','Ouvrir la publication sur X','Joignez l’image enregistrée à votre publication.','Préparation de l’image…','Impossible de créer l’image.'],
+      de:['Bild speichern','Beitrag auf X öffnen','Füge das gespeicherte Bild deinem Beitrag hinzu.','Bild wird vorbereitet…','Das Bild konnte nicht erstellt werden.'],
+      ko:['이미지 저장','X 작성 화면 열기','저장한 이미지를 X 게시물에 첨부하세요.','이미지 준비 중…','이미지를 만들 수 없었습니다.'],
+      ru:['Сохранить изображение','Открыть публикацию в X','Прикрепите сохранённое изображение к публикации.','Подготовка изображения…','Не удалось создать изображение.'],
+      it:['Salva immagine','Apri pubblicazione su X','Allega l’immagine salvata al tuo post.','Preparazione immagine…','Impossibile creare l’immagine.'],
+      'zh-Hant':['儲存圖片','開啟 X 發文頁面','請在 X 發文時附上已儲存的圖片。','正在準備圖片…','無法建立圖片。'],
+      id:['Simpan gambar','Buka kiriman X','Lampirkan gambar yang disimpan ke kirimanmu.','Menyiapkan gambar…','Gambar tidak dapat dibuat.'],
+      tr:['Görseli kaydet','X gönderisini aç','Kaydettiğin görseli X gönderine ekle.','Görsel hazırlanıyor…','Görsel oluşturulamadı.'],
+      vi:['Lưu ảnh','Mở trình soạn bài trên X','Đính kèm ảnh đã lưu vào bài đăng trên X.','Đang chuẩn bị ảnh…','Không thể tạo ảnh.'],
+      th:['บันทึกรูปภาพ','เปิดหน้าเขียนโพสต์บน X','แนบรูปภาพที่บันทึกไว้กับโพสต์บน X','กำลังเตรียมรูปภาพ…','ไม่สามารถสร้างรูปภาพได้']
+    };
+    const resultShareURL = document.querySelector('link[rel="canonical"]').href;
+    let resultImage = null, resultImageGeneration = 0;
+    function resetResultImage() {
+      resultImageGeneration++;
+      if (resultImage?.url) URL.revokeObjectURL(resultImage.url);
+      resultImage = null;
+      $('resultShareSave').removeAttribute('href');
+      $('resultShareFallback').classList.remove('open');
+    }
+    function renderResultImage(result) {
+      const rows = Array.from(el.resultDetails.querySelectorAll('.result-row'), div => [
+        div.querySelector('span').textContent, div.querySelector('strong').textContent, div.classList.contains('emphasis')
+      ]);
+      if (rows.length !== (result.status === 'clear' ? 8 : 5)) return null;
+      const canvas = document.createElement('canvas'); canvas.width = 1080; canvas.height = 1120;
+      const c = canvas.getContext('2d'); if (!c) return null;
+      const grad = c.createLinearGradient(0, 0, 1080, 1120); grad.addColorStop(0, '#dff7ef'); grad.addColorStop(1, '#f2f6fb');
+      c.fillStyle = grad; c.fillRect(0, 0, 1080, 1120);
+      c.fillStyle = '#fff'; c.strokeStyle = '#d8e0ec'; c.lineWidth = 2; c.beginPath(); c.roundRect(78, 48, 924, 1024, 40); c.fill(); c.stroke();
+      c.textBaseline = 'middle';
+      function ink(value, x, y, max, size, color, align='center', weight=800) {
+        c.textAlign = align; c.fillStyle = color;
+        do { c.font = weight + ' ' + size + 'px system-ui, "Hiragino Sans", "Yu Gothic", sans-serif'; size--; }
+        while (c.measureText(value).width > max && size >= 24);
+        c.fillText(value, x, y, max);
+      }
+      const title = el.resultTitle.textContent, best = el.bestMessage.textContent;
+      const lead = rows.find(([, , emphasis]) => emphasis) || rows[1];
+      ink(document.title, 540, 111, 800, 40, '#0f766e');
+      ink(title, 540, 188, 800, 62, '#1f2937', 'center', 900);
+      ink(lead[0], 540, 272, 800, 34, '#64748b');
+      ink(lead[1], 540, 353, 800, 90, '#0f766e', 'center', 900);
+      if (best) {
+        c.fillStyle='#e8f8ef'; c.beginPath(); c.roundRect(233, 415, 614, 62, 31); c.fill();
+        ink(best, 540, 446, 554, 37, '#0f766e', 'center', 900);
+      }
+      const details = rows.filter(item => item !== lead);
+      const gap = details.length === 7 ? 71 : 89;
+      details.forEach(([label, value], i) => {
+        const y = 544 + i * gap;
+        ink(label, 138, y, 510, 33, '#64748b', 'left');
+        ink(value, 942, y, 278, 40, '#1f2937', 'right', 900);
+        c.beginPath(); c.moveTo(138, y + gap / 2); c.lineTo(942, y + gap / 2); c.stroke();
+      });
+      return {canvas,title,best};
+    }
+    function prepareResultImage() {
+      const result = lastResult, locale = language;
+      if (resultImage?.result === result && resultImage.locale === locale) return resultImage;
+      if (resultImage) resetResultImage();
+      const generation = resultImageGeneration;
+      const record = {result,locale,file:null,url:null,failed:false};
+      resultImage = record;
+      const refresh = () => {
+        if ($('resultShareFallback').classList.contains('open')) showResultFallback(record);
+      };
+      try {
+        const image = renderResultImage(result);
+        if (!image) throw new Error('result unavailable');
+        record.text = [document.title, image.title, modeLabel(result.modeKey),
+          result.status === 'clear' ? t('finalSeconds') + ': ' + fmt(result.finalSeconds)
+            : t('elapsed') + ': ' + fmt(result.elapsedSeconds) + ' · ' + t('found') + ' ' + result.found + '/' + DIFF_COUNT,
+          image.best].filter(Boolean).join(' · ');
+        image.canvas.toBlob(blob => {
+          if (generation !== resultImageGeneration || result !== lastResult || locale !== language) return;
+          try {
+            if (!blob) throw new Error('PNG unavailable');
+            record.file = new File([blob], 'matigaimikke-result.png', {type:'image/png'});
+            record.url = URL.createObjectURL(record.file);
+          } catch { record.file = null; record.failed = true; }
+          refresh();
+        }, 'image/png');
+      } catch { record.failed = true; }
+      return record;
+    }
+    function showResultFallback(record) {
+      const [save, compose, help, busy, failed] = resultShareLabels[language] || resultShareLabels.en;
+      const status = $('resultShareStatus'), saveLink = $('resultShareSave'), composeLink = $('resultShareCompose');
+      status.textContent = record.url ? help : record.failed ? failed : busy;
+      saveLink.textContent = save; saveLink.hidden = !record.url; saveLink.style.display = record.url ? '' : 'none';
+      saveLink.download = 'matigaimikke-result.png';
+      if (record.url) saveLink.href = record.url; else saveLink.removeAttribute('href');
+      composeLink.textContent = compose;
+      composeLink.href = 'https://x.com/intent/post?' + new URLSearchParams({
+        text:record.text || [document.title, el.resultTitle.textContent].join(' · '),
+        url:resultShareURL
+      });
+      $('resultShareFallback').classList.add('open');
+    }
+    function shareResult() {
+      if (!lastResult || !el.screens.result.classList.contains('active')) return;
+      const record = prepareResultImage();
+      const nativeData = record.file && {title:document.title, text:record.text, url:resultShareURL, files:[record.file]};
+      const supported = !!(nativeData && navigator.share && canShareResult({files:nativeData.files}) && canShareResult(nativeData));
+      if (supported) {
+        const failed = error => {
+          if (error?.name !== 'AbortError' && resultImage === record && lastResult === record.result && language === record.locale && el.screens.result.classList.contains('active')) showResultFallback(record);
+        };
+        try { Promise.resolve(navigator.share(nativeData)).catch(failed); }
+        catch (error) { failed(error); }
+        return;
+      }
+      showResultFallback(record);
+      // Preserve both manual links when the browser blocks automatic download or popup.
+      if (record.url) {
+        $('resultShareSave').click();
+        $('resultShareCompose').click();
+      }
+    }
+    function canShareResult(payload) { try { return navigator.canShare(payload) === true; } catch { return false; } }
     function copyShare() { copy($('shareFallbackText').value); }
     function closeShare() { shareGeneration++; $('shareFallback').classList.remove('open'); }
+    function closeResultShare() { $('resultShareFallback').classList.remove('open'); }
     function openRules() { sound.gesture(); sound.play('select'); el.rulesModal.classList.add('open'); }
     function closeRules() { el.rulesModal.classList.remove('open'); }
     function renderSettings() {
@@ -814,7 +952,7 @@
       document.querySelector('meta[property="og:description"]').content = t('shareIntro');
       if (state) el.modeLabel.textContent = modeLabel(state.modeKey);
       renderSettings(); renderScores();
-      if (lastResult) { renderResult(); renderRankingList(); }
+      if (lastResult) { resetResultImage(); renderResult(); renderRankingList(); if (el.screens.result.classList.contains('active')) prepareResultImage(); }
       // Never regenerate a board, reset a timer, or submit from a language change.
     }
     function changeLanguage(value) {
@@ -841,7 +979,7 @@
       document.addEventListener('touchmove', e => { if (e.touches && e.touches.length > 1) e.preventDefault(); }, { passive:false });
     }
 
-    window.MM = { start, tapSource, useHint, retire, retry, backHome, shareGame, shareResult, loadResultRanking, openRules, closeRules, saveNameFromHome, changeLanguage, toggleSound, changeVolume, copyShare, closeShare };
+    window.MM = { start, tapSource, useHint, retire, retry, backHome, shareGame, shareResult, loadResultRanking, openRules, closeRules, saveNameFromHome, changeLanguage, toggleSound, changeVolume, copyShare, closeShare, closeResultShare };
     el.playerNameInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) saveNameFromHome(); });
     document.addEventListener('pointerdown', e => { if (!['soundToggle', 'volumeInput'].includes(e.target.id)) sound.gesture(); }, { passive: true });
     document.addEventListener('keydown', e => { if (!['soundToggle', 'volumeInput', 'playerNameInput'].includes(e.target.id) && !e.isComposing) sound.gesture(); });
