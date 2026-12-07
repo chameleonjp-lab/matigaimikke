@@ -25,6 +25,10 @@ jobs:
           node tests/integration.cjs
           node tests/ui-boundaries.cjs
           node tests/static.cjs
+      - run: npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+      - run: npx --no-install playwright install --with-deps chromium webkit
+      - run: node tests/play-start-recovery-browser.cjs
+      - run: BROWSER_ENGINE=webkit node tests/play-start-recovery-browser.cjs
       - name: Package exactly the verified runtime
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
