@@ -18,6 +18,7 @@ async function main(){
   const start=source.indexOf('  const keyBase = "matigaimikke:play-start-handoff:v1:";');
   const finish=source.indexOf('  const startHandoffs = new Map(',start);
   assert.ok(start>=0 && finish>start);
+  for(const slug of ['machigai_mikke_easy','machigai_mikke_hard','machigai_mikke_super_hard']) assert.ok(source.includes("rankingSlug: '"+slug+"'"),slug);
   const body=source.slice(start,finish);
   const html=`<script type="module">
    const createFixture=(() => {${body}
@@ -52,7 +53,7 @@ async function main(){
        return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart};
       }
    });
-   const opts=new URLSearchParams(location.search);window.handoff=makeHandoff("machigai_mikke_"+(opts.has("super")?"super":opts.has("hard")?"hard":"easy"));
+   const opts=new URLSearchParams(location.search);window.handoff=makeHandoff("machigai_mikke_"+(opts.has("super")?"super_hard":opts.has("hard")?"hard":"easy"));
    </script>`;
   await context.route('**/*',route=>{
    const u=new URL(route.request().url());
@@ -258,7 +259,7 @@ async function main(){
   const stalled=await open('offline&super');
   const older='93f1e99b-1546-4a6f-8870-001123456792';
   const later='93f1e99b-1546-4a6f-8870-001123456793';
-  const prefix='matigaimikke:play-start-handoff:v1:machigai_mikke_super:';
+  const prefix='matigaimikke:play-start-handoff:v1:machigai_mikke_super_hard:';
   await stalled.evaluate(async ({older,later})=>{
    window.deferId=older;
    handoff.record(older);
@@ -268,7 +269,7 @@ async function main(){
    await handoff.flush();
   },{older,later});
   const read=await stalled.evaluate(({older,later,prefix})=>({confirmed,old:JSON.parse(localStorage.getItem(prefix+older))?.startedAt,next:localStorage.getItem(prefix+later)}),{older,later,prefix});
-  assert.deepEqual(read,{confirmed:[{slug:'machigai_mikke_super',options:{id:later,mode:'default',startedAt:begin+1000}}],old:begin,next:null});
+  assert.deepEqual(read,{confirmed:[{slug:'machigai_mikke_super_hard',options:{id:later,mode:'default',startedAt:begin+1000}}],old:begin,next:null});
   await stalled.close();
   const a=await open('offline&super');
   const tab=await open('offline&super');
