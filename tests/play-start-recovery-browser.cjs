@@ -18,6 +18,7 @@ async function main(){
   const start=source.indexOf('  const keyBase = "matigaimikke:play-start-handoff:v1:";');
   const finish=source.indexOf('  const startHandoffs = new Map(',start);
   assert.ok(start>=0 && finish>start);
+  for(const slug of ['machigai_mikke_easy','machigai_mikke_hard','machigai_mikke_super_hard']) assert.ok(source.includes("rankingSlug: '"+slug+"'"),slug);
   const body=source.slice(start,finish);
   const html=`<script type="module">
    const createFixture=(() => {${body}
@@ -26,7 +27,7 @@ async function main(){
    window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};
    window.makeHandoff=(slug)=>createFixture({
     get localStorage(){if(window.denied)throw new DOMException('fixture denies storage','SecurityError');return window.localStorage;},
-    indexedDB,crypto,navigator:{get onLine(){return !window.offline;}},document,
+    indexedDB,crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
     addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
     clearTimeout(){},setTimeout(){window.events.timers++;return 1;},
    },slug,{enabled:true,now:()=>window.clock,
@@ -35,6 +36,11 @@ async function main(){
        if(window.flaky && window.loads===1) throw new Error("Fixture first import stalled");
        const recordPlayStart=(slug,options)=>{
         const receipt={slug,options};window.calls.push(receipt);
+        if(options.id===window.heldId){
+         if(window.finishAck) return false;
+         return new Promise(resolve=>window.finishAck=resolve);
+        }
+        if(options.id===window.deferId)throw Error('isolated receipt failure');
         if(!window.acknowledge)return false;
         window.confirmed.push(receipt);return true;
        };
@@ -47,7 +53,7 @@ async function main(){
        return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart};
       }
    });
-   window.handoff=makeHandoff("machigai_mikke_easy");
+   const opts=new URLSearchParams(location.search);window.handoff=makeHandoff("machigai_mikke_"+(opts.has("super")?"super_hard":opts.has("hard")?"hard":"easy"));
    </script>`;
   await context.route('**/*',route=>{
    const u=new URL(route.request().url());
@@ -174,6 +180,119 @@ async function main(){
   await hard.evaluate(async()=>{finishSharedSave(true);await superHard.flush();});
   assert.deepEqual(await hard.evaluate(()=>confirmed.map(x=>[x.slug,x.options.id,x.options.startedAt])),
     [['machigai_mikke_hard',id,begin],['machigai_mikke_super_hard',id,begin]]);
+  await markerOnly.close();
+  const stalled=await open('offline');
+  const older='93f1e99b-1546-4a6f-8870-001123456792';
+  const later='93f1e99b-1546-4a6f-8870-001123456793';
+  const prefix='matigaimikke:play-start-handoff:v1:machigai_mikke_easy:';
+  await stalled.evaluate(async ({older,later})=>{
+   window.deferId=older;
+   handoff.record(older);
+   window.clock+=1000;
+   handoff.record(later);
+   window.offline=false;
+   await handoff.flush();
+  },{older,later});
+  const read=await stalled.evaluate(({older,later,prefix})=>({confirmed,old:JSON.parse(localStorage.getItem(prefix+older))?.startedAt,next:localStorage.getItem(prefix+later)}),{older,later,prefix});
+  assert.deepEqual(read,{confirmed:[{slug:'machigai_mikke_easy',options:{id:later,mode:'default',startedAt:begin+1000}}],old:begin,next:null});
+  await stalled.close();
+  const a=await open('offline');
+  const tab=await open('offline');
+  const held='93f1e99b-1546-4a6f-8870-001123456794';
+  await a.evaluate(held=>{
+   window.heldId=held;handoff.record(held);
+   window.offline=false;void handoff.flush();
+  },held);
+  await a.waitForFunction(()=>typeof window.finishAck==='function');
+  await tab.evaluate(({prefix,held,begin})=>{
+   localStorage.setItem(prefix+held,JSON.stringify({startedAt:begin,legacyAttempted:true}));
+  },{prefix,held,begin});
+  // The other tab's write must be visible to the tab processing the ACK.
+  // WebKit may apply a cross-process storage update on a later event-loop turn.
+  await a.waitForFunction(({prefix,held,begin})=>{
+   const raw=localStorage.getItem(prefix+held);
+   return raw===JSON.stringify({startedAt:begin,legacyAttempted:true});
+  },{prefix,held,begin},{polling:50,timeout:5000});
+  await a.evaluate(async()=>{finishAck(true);await handoff.flush();});
+  const changed=await tab.evaluate(({prefix,held})=>JSON.parse(localStorage.getItem(prefix+held)),{prefix,held});
+  assert.deepEqual(changed,{startedAt:begin,legacyAttempted:true});
+  await a.close();await tab.close();
+  {
+  const stalled=await open('offline&hard');
+  const older='93f1e99b-1546-4a6f-8870-001123456792';
+  const later='93f1e99b-1546-4a6f-8870-001123456793';
+  const prefix='matigaimikke:play-start-handoff:v1:machigai_mikke_hard:';
+  await stalled.evaluate(async ({older,later})=>{
+   window.deferId=older;
+   handoff.record(older);
+   window.clock+=1000;
+   handoff.record(later);
+   window.offline=false;
+   await handoff.flush();
+  },{older,later});
+  const read=await stalled.evaluate(({older,later,prefix})=>({confirmed,old:JSON.parse(localStorage.getItem(prefix+older))?.startedAt,next:localStorage.getItem(prefix+later)}),{older,later,prefix});
+  assert.deepEqual(read,{confirmed:[{slug:'machigai_mikke_hard',options:{id:later,mode:'default',startedAt:begin+1000}}],old:begin,next:null});
+  await stalled.close();
+  const a=await open('offline&hard');
+  const tab=await open('offline&hard');
+  const held='93f1e99b-1546-4a6f-8870-001123456794';
+  await a.evaluate(held=>{
+   window.heldId=held;handoff.record(held);
+   window.offline=false;void handoff.flush();
+  },held);
+  await a.waitForFunction(()=>typeof window.finishAck==='function');
+  await tab.evaluate(({prefix,held,begin})=>{
+   localStorage.setItem(prefix+held,JSON.stringify({startedAt:begin,legacyAttempted:true}));
+  },{prefix,held,begin});
+  // The other tab's write must be visible to the tab processing the ACK.
+  // WebKit may apply a cross-process storage update on a later event-loop turn.
+  await a.waitForFunction(({prefix,held,begin})=>{
+   const raw=localStorage.getItem(prefix+held);
+   return raw===JSON.stringify({startedAt:begin,legacyAttempted:true});
+  },{prefix,held,begin},{polling:50,timeout:5000});
+  await a.evaluate(async()=>{finishAck(true);await handoff.flush();});
+  const changed=await tab.evaluate(({prefix,held})=>JSON.parse(localStorage.getItem(prefix+held)),{prefix,held});
+  assert.deepEqual(changed,{startedAt:begin,legacyAttempted:true});
+  await a.close();await tab.close();
+  }
+  {
+  const stalled=await open('offline&super');
+  const older='93f1e99b-1546-4a6f-8870-001123456792';
+  const later='93f1e99b-1546-4a6f-8870-001123456793';
+  const prefix='matigaimikke:play-start-handoff:v1:machigai_mikke_super_hard:';
+  await stalled.evaluate(async ({older,later})=>{
+   window.deferId=older;
+   handoff.record(older);
+   window.clock+=1000;
+   handoff.record(later);
+   window.offline=false;
+   await handoff.flush();
+  },{older,later});
+  const read=await stalled.evaluate(({older,later,prefix})=>({confirmed,old:JSON.parse(localStorage.getItem(prefix+older))?.startedAt,next:localStorage.getItem(prefix+later)}),{older,later,prefix});
+  assert.deepEqual(read,{confirmed:[{slug:'machigai_mikke_super_hard',options:{id:later,mode:'default',startedAt:begin+1000}}],old:begin,next:null});
+  await stalled.close();
+  const a=await open('offline&super');
+  const tab=await open('offline&super');
+  const held='93f1e99b-1546-4a6f-8870-001123456794';
+  await a.evaluate(held=>{
+   window.heldId=held;handoff.record(held);
+   window.offline=false;void handoff.flush();
+  },held);
+  await a.waitForFunction(()=>typeof window.finishAck==='function');
+  await tab.evaluate(({prefix,held,begin})=>{
+   localStorage.setItem(prefix+held,JSON.stringify({startedAt:begin,legacyAttempted:true}));
+  },{prefix,held,begin});
+  // The other tab's write must be visible to the tab processing the ACK.
+  // WebKit may apply a cross-process storage update on a later event-loop turn.
+  await a.waitForFunction(({prefix,held,begin})=>{
+   const raw=localStorage.getItem(prefix+held);
+   return raw===JSON.stringify({startedAt:begin,legacyAttempted:true});
+  },{prefix,held,begin},{polling:50,timeout:5000});
+  await a.evaluate(async()=>{finishAck(true);await handoff.flush();});
+  const changed=await tab.evaluate(({prefix,held})=>JSON.parse(localStorage.getItem(prefix+held)),{prefix,held});
+  assert.deepEqual(changed,{startedAt:begin,legacyAttempted:true});
+  await a.close();await tab.close();
+  }
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
