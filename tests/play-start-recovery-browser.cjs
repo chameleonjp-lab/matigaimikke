@@ -73,6 +73,15 @@ async function main(){
    window.flaky=p.has('flaky');
    window.pauseImport=p.has('pauseImport');
    window.blockFactory=p.has('blockFactory');
+   window.blockEasyScan=p.has('blockEasyScan');
+   if(window.blockEasyScan){
+     const open=IDBFactory.prototype.open;
+     IDBFactory.prototype.open=function(name,...args){
+       if(window.blockEasyScan&&name==='chameleonjp-lab:pre-client-start-backup:v1:matigaimikke:machigai_mikke_easy')
+         throw new DOMException('fixture blocks easy only','InvalidStateError');
+       return open.call(this,name,...args);
+     };
+   }
    window.blockProbe=p.has('blockProbe');
    if(window.blockProbe){
      const get=IDBObjectStore.prototype.get;
@@ -420,6 +429,26 @@ async function main(){
     recovering[i]=null;
     for(let j=recovering.length-1;j>=0;j--){if(!recovering[j])continue;assert.deepEqual(await recovering[j].evaluate(()=>calls),[]);}
   }
+  const easyId='93f1e99b-1546-4a6f-8870-0011234567ce';
+  const hardId='93f1e99b-1546-4a6f-8870-0011234567cf';
+  for(const [query,chosen] of [['',easyId],['hard',hardId]]){
+    const seed=await open('denied&offline&'+query);
+    await seed.evaluate(async id=>{handoff.record(id);await handoff.flush();},chosen);
+    await seed.close();
+  }
+  const mixed=await open('denied&later&modern&blockEasyScan');
+  assert.deepEqual(await mixed.evaluate(()=>({loads,calls,delay:window.retryDelay})),{loads:0,calls:[],delay:15000});
+  await mixed.evaluate(()=>{window.hard=makeHandoff('machigai_mikke_hard');});
+  await mixed.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await mixed.evaluate(async()=>{window.finishSharedSave(true);await window.hard.flush();});
+  const hardReceipt={slug:'machigai_mikke_hard',options:{id:hardId,mode:'default',startedAt:begin}};
+  assert.deepEqual(await mixed.evaluate(()=>confirmed),[hardReceipt],'a failed easy scan cannot pause hard on the same page');
+  await mixed.evaluate(()=>{window.finishSharedSave=null;window.blockEasyScan=false;window.clock+=15000;void window.retry();});
+  await mixed.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await mixed.evaluate(async()=>{window.finishSharedSave(true);await handoff.flush();});
+  assert.deepEqual(await mixed.evaluate(()=>confirmed),[hardReceipt,{slug:'machigai_mikke_easy',options:{id:easyId,mode:'default',startedAt:begin}}]);
+  await mixed.close();
+  console.log('PASS: independent difficulty recovery on one page, not only across tabs');
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
