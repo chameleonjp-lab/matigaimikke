@@ -52,7 +52,7 @@ const MMCommon = Object.freeze({
     });
   },
   rankingURL(mode) {
-    const base = 'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=machigai_mikke';
+    const base = (globalThis.location?.origin === "https://chameleonjp.com" ? 'https://chameleonjp.com/chameleonjp_lab/ranking.html?game=machigai_mikke' : 'https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=machigai_mikke');
     return base + (mode ? '&mode=' + encodeURIComponent(mode) + '&type=best' : '');
   },
   shareText(language, result, text) {
