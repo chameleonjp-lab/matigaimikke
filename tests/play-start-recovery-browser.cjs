@@ -27,9 +27,9 @@ async function main(){
    window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};
    window.makeHandoff=(slug)=>createFixture({
     get localStorage(){if(window.denied)throw new DOMException('fixture denies storage','SecurityError');return window.localStorage;},
-    indexedDB,crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
+    get indexedDB(){if(window.blockFactory)throw new DOMException('fixture denies IndexedDB','SecurityError');return window.indexedDB;},crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
     addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
-    clearTimeout(){},setTimeout(){window.events.timers++;return 1;},
+    clearTimeout(){},setTimeout(fn,delay){window.events.timers++;window.retry=fn;window.retryDelay=delay;return 1;},
    },slug,{enabled:true,now:()=>window.clock,
       load:async()=>{
        window.loads++;
@@ -72,6 +72,16 @@ async function main(){
    window.modern=p.has('modern');
    window.flaky=p.has('flaky');
    window.pauseImport=p.has('pauseImport');
+   window.blockFactory=p.has('blockFactory');
+   window.blockEasyScan=p.has('blockEasyScan');
+   if(window.blockEasyScan){
+     const open=IDBFactory.prototype.open;
+     IDBFactory.prototype.open=function(name,...args){
+       if(window.blockEasyScan&&name==='chameleonjp-lab:pre-client-start-backup:v1:matigaimikke:machigai_mikke_easy')
+         throw new DOMException('fixture blocks easy only','InvalidStateError');
+       return open.call(this,name,...args);
+     };
+   }
    window.blockProbe=p.has('blockProbe');
    if(window.blockProbe){
      const get=IDBObjectStore.prototype.get;
@@ -387,6 +397,58 @@ async function main(){
   assert.deepEqual(changed,{startedAt:begin,legacyAttempted:true});
   await a.close();await tab.close();
   }
+  // Even a shared receipt UUID must stay scoped to its original difficulty.
+  const coldId='93f1e99b-1546-4a6f-8870-0011234567cd';
+  const scopes=[['','machigai_mikke_easy'],['hard','machigai_mikke_hard'],['super','machigai_mikke_super_hard']];
+  for(const [i,[query]] of scopes.entries()){
+    const seed=await open('denied&offline&'+query);
+    await seed.evaluate(async ({coldId,i})=>{window.clock-=i*1000;handoff.record(coldId);await handoff.flush();},{coldId,i});
+    await seed.close();
+  }
+  const recovering=[];
+  for(const [query] of scopes){
+    const cold=await open('denied&later&modern&blockFactory&'+query);
+    assert.deepEqual(await cold.evaluate(()=>({loads,calls,delay:window.retryDelay??null})),{loads:0,calls:[],delay:15000},
+      'cold boot cannot treat an inaccessible difficulty-specific backup as empty');
+    await cold.evaluate(async()=>{
+      const armed=events.timers;
+      window.clock+=14999;
+      window.dispatchEvent(new Event('pageshow'));
+      await handoff.flush();
+      if(events.timers!==armed)throw Error('lifecycle events must not move the initial retry');
+    });
+    recovering.push(cold);
+  }
+  for(const i of [1,2,0]){
+    const cold=recovering[i];
+    await cold.evaluate(()=>{window.blockFactory=false;window.clock++;void window.retry();});
+    await cold.waitForFunction(()=>typeof window.finishSharedSave==='function');
+    await cold.evaluate(async()=>{window.finishSharedSave(true);await handoff.flush();});
+    assert.deepEqual(await cold.evaluate(()=>confirmed),[{slug:scopes[i][1],options:{id:coldId,mode:'default',startedAt:begin-i*1000}}]);
+    await cold.close();
+    recovering[i]=null;
+    for(let j=recovering.length-1;j>=0;j--){if(!recovering[j])continue;assert.deepEqual(await recovering[j].evaluate(()=>calls),[]);}
+  }
+  const easyId='93f1e99b-1546-4a6f-8870-0011234567ce';
+  const hardId='93f1e99b-1546-4a6f-8870-0011234567cf';
+  for(const [query,chosen] of [['',easyId],['hard',hardId]]){
+    const seed=await open('denied&offline&'+query);
+    await seed.evaluate(async id=>{handoff.record(id);await handoff.flush();},chosen);
+    await seed.close();
+  }
+  const mixed=await open('denied&later&modern&blockEasyScan');
+  assert.deepEqual(await mixed.evaluate(()=>({loads,calls,delay:window.retryDelay})),{loads:0,calls:[],delay:15000});
+  await mixed.evaluate(()=>{window.hard=makeHandoff('machigai_mikke_hard');});
+  await mixed.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await mixed.evaluate(async()=>{window.finishSharedSave(true);await window.hard.flush();});
+  const hardReceipt={slug:'machigai_mikke_hard',options:{id:hardId,mode:'default',startedAt:begin}};
+  assert.deepEqual(await mixed.evaluate(()=>confirmed),[hardReceipt],'a failed easy scan cannot pause hard on the same page');
+  await mixed.evaluate(()=>{window.finishSharedSave=null;window.blockEasyScan=false;window.clock+=15000;void window.retry();});
+  await mixed.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await mixed.evaluate(async()=>{window.finishSharedSave(true);await handoff.flush();});
+  assert.deepEqual(await mixed.evaluate(()=>confirmed),[hardReceipt,{slug:'machigai_mikke_easy',options:{id:easyId,mode:'default',startedAt:begin}}]);
+  await mixed.close();
+  console.log('PASS: independent difficulty recovery on one page, not only across tabs');
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
