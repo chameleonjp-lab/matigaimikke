@@ -24,12 +24,12 @@ async function main(){
    const createFixture=(() => {${body}
      return createPlayStartHandoff;
    })();
-   window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};
+   window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};window.storageRetryCallbacks=[];
    window.makeHandoff=(slug)=>createFixture({
     get localStorage(){if(window.denied)throw new DOMException('fixture denies storage','SecurityError');return window.localStorage;},
     get indexedDB(){if(window.blockFactory)throw new DOMException('fixture denies IndexedDB','SecurityError');return window.indexedDB;},crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
     addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
-    clearTimeout(){},setTimeout(fn,delay){window.events.timers++;window.retry=fn;window.retryDelay=delay;return 1;},
+    clearTimeout(){},setTimeout(fn,delay){window.events.timers++;if(delay<15000)window.storageRetryCallbacks.push({fn,ms:delay});window.retry=fn;window.retryDelay=delay;return 1;},
    },slug,{enabled:true,now:()=>window.clock,
       load:async()=>{
        window.loads++;
@@ -449,6 +449,63 @@ async function main(){
   assert.deepEqual(await mixed.evaluate(()=>confirmed),[hardReceipt,{slug:'machigai_mikke_easy',options:{id:easyId,mode:'default',startedAt:begin}}]);
   await mixed.close();
   console.log('PASS: independent difficulty recovery on one page, not only across tabs');
+
+  for(const [query,suffix] of [['','easy'],['hard','hard'],['super','super_hard']]){
+   const slug='machigai_mikke_'+suffix;
+   const name='chameleonjp-lab:pre-client-start-backup:v1:matigaimikke:'+slug;
+   for(const side of ['local','backup']){
+    const id=side==='local'?'b5ad8f8b-29ed-4a97-958d-78bd3be42f6d':'e70d4afe-0d4a-43a3-a0a7-a830e879f89d';
+    const key='matigaimikke:play-start-handoff:v1:'+slug+':'+id;
+    const tab=await open('offline&denied&blockFactory&'+query);
+    await tab.evaluate(async id=>{handoff.record(id);await handoff.flush();},id);
+    await tab.waitForFunction(()=>storageRetryCallbacks.length===1,null,{timeout:5000});
+    await tab.evaluate(side=>{
+      if(side==='local')window.denied=false;
+      else window.blockFactory=false;
+      window.clock+=30000;
+      storageRetryCallbacks.shift().fn();
+    },side);
+    const read=async ({id,key,name,side})=>{
+     if(side==='local')return JSON.parse(localStorage.getItem(key));
+     const req=indexedDB.open(name);
+     const db=await new Promise((r,j)=>{req.onsuccess=()=>r(req.result);req.onerror=()=>j(req.error);});
+     try {
+      if(!db.objectStoreNames.contains('receipts'))return null;
+      const request=db.transaction('receipts').objectStore('receipts').get(id);
+      const raw=await new Promise((r,j)=>{request.onsuccess=()=>r(request.result);request.onerror=()=>j(request.error);});
+      return typeof raw==='string'?JSON.parse(raw):null;
+     } finally{db.close();}
+    };
+    const args={id,key,name,side};
+    if(side==='backup')await tab.waitForFunction(read,args,{polling:50,timeout:5000});
+    assert.equal(await tab.evaluate(()=>loads),0);
+    await tab.close();
+    const reopened=await open('offline&'+query);
+    assert.deepEqual(await reopened.evaluate(read,args),{startedAt:begin,legacyAttempted:false},slug+' '+side);
+    assert.equal(await reopened.evaluate(()=>loads),0);
+    await reopened.close();
+   }
+  }
+
+  const pair=await open('denied&offline&blockFactory');
+  const pairId='af61c356-92f0-4420-b7bd-061bd17540fe';
+  const independent=await pair.evaluate(async ({id,begin})=>{
+   const easy=makeHandoff('machigai_mikke_easy');
+   const hard=makeHandoff('machigai_mikke_hard');
+   const key=mode=>'matigaimikke:play-start-handoff:v1:machigai_mikke_'+mode+':'+id;
+   easy.record(id);hard.record(id);
+   await Promise.all([easy.flush(),hard.flush()]);
+   for(let spin=0;spin<12;spin++)await Promise.resolve();
+   window.denied=false;window.clock+=30000;
+   const prior=JSON.stringify({startedAt:begin-1000,legacyAttempted:true});
+   localStorage.setItem(key('easy'),prior);
+   for(const timer of storageRetryCallbacks.splice(0))timer.fn();
+   return {easy:localStorage.getItem(key('easy')),hard:JSON.parse(localStorage.getItem(key('hard'))),prior,loads};
+  },{id:pairId,begin});
+  assert.equal(independent.easy,independent.prior);
+  assert.deepEqual(independent.hard,{startedAt:begin,legacyAttempted:false});
+  assert.equal(independent.loads,0);
+  await pair.close();
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
